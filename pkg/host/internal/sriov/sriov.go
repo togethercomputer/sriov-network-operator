@@ -197,6 +197,14 @@ func (s *sriov) VFIsReady(pciAddr string) (netlink.Link, error) {
 	return vfLink, nil
 }
 
+// vfNetdevInOtherNamespace reports whether a VF's netdev exists in another network namespace, such
+// as a Pod's. Sysfs lists only the netdevs of its own namespace, so the VF's "net" directory is
+// there and empty; a VF with no netdev at all has no such directory.
+func vfNetdevInOtherNamespace(pciAddr string) bool {
+	entries, err := os.ReadDir(filepath.Join(vars.FilesystemRoot, consts.SysBusPciDevices, pciAddr, "net"))
+	return err == nil && len(entries) == 0
+}
+
 func (s *sriov) SetVfAdminMac(vfAddr string, pfLink, vfLink netlink.Link) error {
 	log.Log.Info("SetVfAdminMac()", "vf", vfAddr)
 
@@ -472,6 +480,15 @@ func (s *sriov) configSriovVFDevices(iface *sriovnetworkv1.Interface) error {
 
 			// VF group not found.
 			if group == nil {
+				continue
+			}
+
+			// A VF whose netdev sits in another network namespace is in use by a workload. The steps
+			// below can't see that netdev, and their rebind would move it out of the workload. A VF
+			// this walk just bound has no workload, and its netdev may still be appearing.
+			if hasDriver && vfNetdevInOtherNamespace(addr) {
+				log.Log.Info("configSriovVFDevices(): VF netdev is in another network namespace, leaving the VF as it is",
+					"device", addr)
 				continue
 			}
 
